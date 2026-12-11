@@ -29,7 +29,6 @@ const { useState, useEffect, useRef } = React;
             } catch (e) { return 'Open 7 days'; }
         }
         const GOOGLE_MAPS_URL = "https://www.google.com/maps/search/?api=1&query=Windsor%20Express%2C%20Queen%20Annes%20Court%2C%203%20Peascod%20St%2C%20Windsor%20SL4%201DG";
-        const apiKey      = "AIzaSyCrIHWXBa5PnlzlxIsl8Qy2_gjuHaioteU";
         // --- SUPABASE (database)  >>> PASTE YOUR PROJECT VALUES (see SETUP-GUIDE) <<< ---
         const SUPABASE_URL      = "https://hqjnhwkkqctuymvzzszy.supabase.co";
         const SUPABASE_ANON_KEY = "sb_publishable_mbRgGL97wHJVQhYDBFJhmQ_63dFxWMH";
@@ -186,17 +185,21 @@ const { useState, useEffect, useRef } = React;
             { q: "Do you repair water-damaged phones?",
               a: SHOP_CLOSED ? "Yes. Book a visit online for a free diagnostic as soon as you can. We have a strong success rate with water damage, especially if you act quickly. Don't charge it first!" : "Yes — drop in or book online for a free diagnostic. We have a strong success rate with water damage, especially if you act quickly. Don't charge it first!" }
         ];
-        // --- GEMINI ---
-        const callGemini = async (prompt, isJson = false) => {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${apiKey}`;
-            const payload = { contents: [{ parts: [{ text: prompt }] }] };
-            if (isJson) payload.generationConfig = { responseMimeType: "application/json" };
+        // --- AI DIAGNOSIS ---
+        // Runs in the "diagnose" Supabase edge function so the Gemini key never
+        // ships to the browser (the old key was in this file and Google blocked
+        // it as leaked). Returns { category, diagnosis_message } or null.
+        const DIAGNOSE_FN_URL = `${SUPABASE_URL}/functions/v1/diagnose`;
+        const diagnoseIssue = async (text) => {
             try {
-                const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                const res = await fetch(DIAGNOSE_FN_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text })
+                });
                 if (!res.ok) return null;
                 const data = await res.json();
-                const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                return isJson ? JSON.parse(text) : text;
+                return data && data.category ? data : null;
             } catch { return null; }
         };
         // --- HELPERS ---
@@ -782,10 +785,10 @@ const { useState, useEffect, useRef } = React;
             const handleAIDiagnosis = async (e) => {
                 e.preventDefault();
                 setIsAILoading(true);
-                const result = await callGemini(`Diagnose phone issue: "${aiInput}". JSON: {"diagnosis_message":"...","category":"Screen|Battery|Other"}`, true);
+                const result = await diagnoseIssue(aiInput);
                 setIsAILoading(false);
                 if (result) handleIssue(result.category, result.diagnosis_message);
-                else handleIssue('Other', "Our technicians will diagnose this in-store for free!");
+                else handleIssue('Other', SHOP_CLOSED ? "We'll diagnose it for free when we come to you." : "Our technicians will diagnose this in-store for free!");
             };
             const repairBase = bookingData.quotedPrice ? parseFloat(bookingData.quotedPrice.replace('£', '')) : null;
             // 10% first-repair discount — redeemed when paying in store
