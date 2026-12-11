@@ -189,7 +189,7 @@ const { useState, useEffect, useRef } = React;
         ];
         // --- GEMINI ---
         const callGemini = async (prompt, isJson = false) => {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${apiKey}`;
             const payload = { contents: [{ parts: [{ text: prompt }] }] };
             if (isJson) payload.generationConfig = { responseMimeType: "application/json" };
             try {

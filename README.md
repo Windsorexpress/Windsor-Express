@@ -25,4 +25,17 @@ GitHub Pages publishes the root of the `main` branch. `CNAME` configures `www.wi
 
 ## Backend
 
-The public pages call Supabase for phone stock, repair prices, bookings, orders and server functions. Supabase database migrations, row-level security policies and Edge Function source are maintained separately and are not currently stored in this repository.
+The public pages call Supabase for phone stock, repair prices, bookings, orders and server functions.
+
+### Lead emails (`supabase/`)
+
+Every booking, phone order and sell/trade-in enquiry is emailed to the owner from the database, not the browser:
+
+- `supabase/migrations/20261211120000_notify_lead.sql` adds the `notify_lead()` trigger on `bookings`, `orders` and `sell_inquiries` (on insert, and again when `payment_status` becomes `paid`). It calls the `notify-lead` edge function through `pg_net` with just the table, id and event.
+- `supabase/functions/notify-lead/index.ts` re-reads the row, sends the email through Resend, and records each send in `lead_notifications` (one row per record/event/audience, so nothing is sent twice; failed rows say why in `detail`).
+- Resend key: edge function secret `RESEND_API_KEY` (or Vault secret `resend_api_key`). Owner address: `OWNER_EMAIL` (default `tanish.ratala@gmail.com`).
+- Customer confirmation emails turn on when `CUSTOMER_MAIL_FROM` is set to an address on a domain verified in Resend, e.g. `Windsor Express <bookings@windsor-express.co.uk>`.
+
+Deploy: `supabase functions deploy notify-lead --no-verify-jwt` and `supabase db push`.
+
+The checkout, Stripe webhook and admin edge functions are deployed in Supabase and not yet stored in this repository.
