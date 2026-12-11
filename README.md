@@ -34,7 +34,7 @@ Every booking, phone order and sell/trade-in enquiry is emailed to the owner fro
 - `supabase/migrations/20261211120000_notify_lead.sql` adds the `notify_lead()` trigger on `bookings`, `orders` and `sell_inquiries` (on insert, and again when `payment_status` becomes `paid`). It calls the `notify-lead` edge function through `pg_net` with just the table, id and event.
 - `supabase/functions/notify-lead/index.ts` re-reads the row, sends the email through Resend, and records each send in `lead_notifications` (one row per record/event/audience, so nothing is sent twice; failed rows say why in `detail`).
 - Resend key: edge function secret `RESEND_API_KEY` (or Vault secret `resend_api_key`). Owner address: `OWNER_EMAIL` (default `tanish.ratala@gmail.com`).
-- Customer confirmation emails turn on when `CUSTOMER_MAIL_FROM` is set to an address on a domain verified in Resend, e.g. `Windsor Express <bookings@windsor-express.co.uk>`.
+- Sender: `website@windsor-express.co.uk` for owner emails and `bookings@windsor-express.co.uk` for customer confirmations (domain records added at one.com on 11 Dec 2026). If Resend refuses the domain (not verified yet), owner emails fall back to `onboarding@resend.dev`; customer confirmations are logged as failed. Set `CUSTOMER_MAIL_FROM` to an empty string to stop customer emails.
 
 Deploy: `supabase functions deploy notify-lead --no-verify-jwt` and `supabase db push`.
 

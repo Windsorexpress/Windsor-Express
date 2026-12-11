@@ -20,10 +20,10 @@
 //    OWNER_EMAIL         defaults to tanish.ratala@gmail.com.
 //                        Until a domain is verified, Resend only delivers
 //                        to the email address the Resend account uses.
-//    MAIL_FROM           optional — defaults to onboarding@resend.dev
-//    CUSTOMER_MAIL_FROM  optional — e.g. "Windsor Express <bookings@windsor-express.co.uk>".
-//                        Set it once windsor-express.co.uk is verified in
-//                        Resend; customer confirmations are only sent then.
+//    MAIL_FROM           defaults to website@windsor-express.co.uk (falls back
+//                        to onboarding@resend.dev while the domain is unverified)
+//    CUSTOMER_MAIL_FROM  defaults to bookings@windsor-express.co.uk; set it to an
+//                        empty string to stop customer confirmation emails.
 //
 //  Deploy:  supabase functions deploy notify-lead --no-verify-jwt
 // ============================================================
@@ -32,8 +32,12 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_ROLE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const ENV_RESEND_KEY = Deno.env.get("RESEND_API_KEY") || "";
 const OWNER_EMAIL = Deno.env.get("OWNER_EMAIL") || "tanish.ratala@gmail.com";
-const MAIL_FROM = Deno.env.get("MAIL_FROM") || "Windsor Express Website <onboarding@resend.dev>";
-const CUSTOMER_MAIL_FROM = Deno.env.get("CUSTOMER_MAIL_FROM") || "";
+// windsor-express.co.uk was added to Resend on 11 Dec 2026 (DKIM + SPF at one.com).
+// Until Resend marks it verified, a send from the domain is refused with 403;
+// owner emails then fall back to Resend's test sender, so nothing is lost.
+const MAIL_FROM = Deno.env.get("MAIL_FROM") || "Windsor Express Website <website@windsor-express.co.uk>";
+const FALLBACK_FROM = "Windsor Express Website <onboarding@resend.dev>";
+const CUSTOMER_MAIL_FROM = Deno.env.get("CUSTOMER_MAIL_FROM") ?? "Windsor Express <bookings@windsor-express.co.uk>";
 
 const SITE = "https://www.windsor-express.co.uk";
 const ADMIN_URL = `${SITE}/admin.html`;
@@ -304,12 +308,18 @@ async function sendResend(m: Mail): Promise<{ ok: boolean; id?: string; error?: 
   const RESEND_API_KEY = await resendKey();
   if (!RESEND_API_KEY) return { ok: false, error: "No Resend API key (Vault resend_api_key or RESEND_API_KEY secret)" };
   const { html, text } = render(m);
-  const res = await fetch("https://api.resend.com/emails", {
+  const post = (from: string) => fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { Authorization: `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ from: m.from, to: [m.to], subject: m.subject, html, text, ...(m.replyTo ? { reply_to: m.replyTo } : {}) }),
+    body: JSON.stringify({ from, to: [m.to], subject: m.subject, html, text, ...(m.replyTo ? { reply_to: m.replyTo } : {}) }),
   });
-  const data = await res.json().catch(() => ({}));
+  let res = await post(m.from);
+  let data = await res.json().catch(() => ({}));
+  // Domain not verified yet (403): the owner still gets the email from the test sender.
+  if (res.status === 403 && m.audience === "owner" && m.from !== FALLBACK_FROM) {
+    res = await post(FALLBACK_FROM);
+    data = await res.json().catch(() => ({}));
+  }
   if (!res.ok) return { ok: false, error: `${res.status} ${data?.name || ""} ${data?.message || ""}`.trim() };
   return { ok: true, id: data?.id };
 }
