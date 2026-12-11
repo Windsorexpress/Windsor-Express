@@ -259,14 +259,26 @@ const { useState, useEffect, useRef } = React;
             return checkoutUrl;
         };
         // --- EMAIL ---
-        // Send via FormData (a "simple" request) so the browser skips the CORS
-        // preflight that FormSubmit's /ajax endpoint rejects.
+        // Send as an ordinary URL-encoded form post: still a "simple" request,
+        // so the browser skips the CORS preflight FormSubmit's /ajax endpoint
+        // rejects. The earlier multipart FormData body reached FormSubmit with
+        // every field missing (blank owner emails from late Oct 2026).
+        // keepalive lets the request finish when the page moves straight on to
+        // Stripe Checkout.
         const fsPost = async (payload) => {
             try {
-                const fd = new FormData();
-                Object.entries(payload).forEach(([k, v]) => fd.append(k, v == null ? '' : String(v)));
-                const res = await fetch(`https://formsubmit.co/ajax/${OWNER_EMAIL}`, { method: "POST", body: fd });
-                return res.ok;
+                const body = new URLSearchParams();
+                Object.entries(payload).forEach(([k, v]) => body.append(k, v == null ? '' : String(v)));
+                const res = await fetch(`https://formsubmit.co/ajax/${OWNER_EMAIL}`, {
+                    method: "POST",
+                    headers: { 'Accept': 'application/json' },
+                    body,
+                    keepalive: true
+                });
+                if (!res.ok) return false;
+                const data = await res.json().catch(() => ({}));
+                // FormSubmit answers 200 with success "false" when it refuses a submission.
+                return String(data.success) !== 'false';
             } catch { return false; }
         };
         const sendEmail = async (data) => {
@@ -585,6 +597,7 @@ const { useState, useEffect, useRef } = React;
             const [purchaseData, setPurchaseData]   = useState({ addons: [], fulfillment: DEFAULT_FULFILMENT, paymentMethod: 'online', name: '', phone: '', email: '', address: '', tradeIn: false, tradeDevice: '', tradeCondition: '' });
             const [isBuying, setIsBuying]           = useState(false);
             const openedInitialPhone = useRef(false);
+            const [soldNotice, setSoldNotice]       = useState(false);
             // AI
             const [showAIPrompt, setShowAIPrompt]   = useState(false);
             const [aiInput, setAiInput]             = useState('');
@@ -670,7 +683,14 @@ const { useState, useEffect, useRef } = React;
                 if (!INITIAL_PHONE_ID || openedInitialPhone.current || !phones.length) return;
                 openedInitialPhone.current = true;
                 const phone = phones.find(item => String(item.id) === String(INITIAL_PHONE_ID));
-                if (!phone) return;
+                if (!phone) {
+                    // Linked from a product page, Google Shopping or an old share
+                    // after the phone sold: say so instead of a silent stock list.
+                    setSoldNotice(true);
+                    try { window.history.replaceState({}, '', '/'); } catch (err) {}
+                    track('phone_deep_link_sold', { product_id: INITIAL_PHONE_ID });
+                    return;
+                }
                 setSelectedPhone(phone);
                 setPurchaseData({ addons: [], fulfillment: DEFAULT_FULFILMENT, paymentMethod: 'online', name: '', phone: '', email: '', address: '', tradeIn: false, tradeDevice: '', tradeCondition: '' });
                 setView('checkout');
@@ -860,9 +880,18 @@ const { useState, useEffect, useRef } = React;
                     name: bookingData.name, phone: bookingData.phone, email: bookingData.email,
                     payment_method: bookingData.paymentMethod, payment_status: 'unpaid'
                 };
-                const { id } = await saveRow('bookings', row);
+                const [{ id, ok: saved }, emailed] = await Promise.all([
+                    saveRow('bookings', row),
+                    sendEmail({ ...bookingData, total, freeProtector: freeProtector && !isConsole, discount })
+                ]);
+                if (!saved && !emailed) {
+                    // Neither the database nor the owner email took it: don't
+                    // show "Booking Confirmed!" for a booking nobody received.
+                    setIsSubmitting(false);
+                    alert("❌ We couldn't send your booking. Please try again, or call or WhatsApp 07912 150397.");
+                    return;
+                }
                 try { window.localStorage.setItem('we_booked', '1'); } catch (err) {}
-                sendEmail({ ...bookingData, total, freeProtector: freeProtector && !isConsole, discount });
                 track('repair_booking_submit', { value: total, currency: 'GBP', service_type: bookingData.serviceType });
                 track('generate_lead', { value: total, currency: 'GBP', lead_type: 'repair' });
                 if (bookingData.paymentMethod === 'online' && repairBase !== null && total > 0) {
@@ -876,7 +905,7 @@ const { useState, useEffect, useRef } = React;
                         return; // browser is redirecting to Stripe
                     } catch {
                         setIsSubmitting(false);
-                        alert("❌ Couldn't start online payment. Please choose 'Pay in store' or call 07912 150397.");
+                        alert(`❌ Couldn't start online payment. Please choose '${SHOP_CLOSED ? "Pay when it's fixed" : 'Pay in store'}' or call 07912 150397.`);
                         return;
                     }
                 }
@@ -906,12 +935,17 @@ const { useState, useEffect, useRef } = React;
             };
             const submitSell = async (e) => {
                 e.preventDefault(); setIsSell(true);
-                saveRow('sell_inquiries', {
-                    device: sellData.intent === 'trade' ? `${sellData.device} [TRADE-IN]` : sellData.device,
-                    condition: sellData.condition,
-                    name: sellData.name, phone: sellData.phone, email: sellData.email
-                });
-                const ok = await sendSellEmail(sellData); setIsSell(false);
+                const [{ ok: saved }, emailed] = await Promise.all([
+                    saveRow('sell_inquiries', {
+                        device: sellData.intent === 'trade' ? `${sellData.device} [TRADE-IN]` : sellData.device,
+                        condition: sellData.condition,
+                        name: sellData.name, phone: sellData.phone, email: sellData.email
+                    }),
+                    sendSellEmail(sellData)
+                ]);
+                // Either copy reaching us is enough; the admin panel lists every saved enquiry.
+                const ok = saved || emailed;
+                setIsSell(false);
                 track('sell_quote_submit', { intent: sellData.intent });
                 track('generate_lead', { lead_type: sellData.intent === 'trade' ? 'trade_in' : 'sell' });
                 if (ok) {
@@ -963,7 +997,6 @@ const { useState, useEffect, useRef } = React;
                     address: purchaseData.fulfillment === 'postage' ? purchaseData.address : null,
                     payment_method: purchaseData.paymentMethod, payment_status: 'unpaid'
                 };
-                const { id } = await saveRow('orders', row);
                 // Log the trade-in as a sell enquiry so it shows in the admin dashboard
                 if (tradeInfo) {
                     saveRow('sell_inquiries', {
@@ -972,7 +1005,15 @@ const { useState, useEffect, useRef } = React;
                         name: purchaseData.name, phone: purchaseData.phone, email: purchaseData.email
                     });
                 }
-                sendOrderEmail({ ...row, trade_in: tradeInfo });
+                const [{ id, ok: saved }, emailed] = await Promise.all([
+                    saveRow('orders', row),
+                    sendOrderEmail({ ...row, trade_in: tradeInfo })
+                ]);
+                if (!saved && !emailed) {
+                    setIsBuying(false);
+                    alert("❌ We couldn't send your order. Please try again, or call or WhatsApp 07912 150397.");
+                    return;
+                }
                 track('phone_order_submit', { value: total, currency: 'GBP', trade_in: !!tradeInfo });
                 track('generate_lead', { value: total, currency: 'GBP', lead_type: 'phone_order' });
                 if (purchaseData.paymentMethod === 'online') {
@@ -985,7 +1026,9 @@ const { useState, useEffect, useRef } = React;
                         return;
                     } catch {
                         setIsBuying(false);
-                        alert("❌ Couldn't start online payment. Please choose 'Pay in store' or call 07912 150397.");
+                        alert(SHOP_CLOSED
+                            ? "❌ Couldn't start online payment. Please try again, or call or WhatsApp 07912 150397."
+                            : "❌ Couldn't start online payment. Please choose 'Pay in store' or call 07912 150397.");
                         return;
                     }
                 }
@@ -2401,7 +2444,16 @@ const { useState, useEffect, useRef } = React;
                     )}
                     {view === 'shop' && (
                         <main className="py-5 md:py-12 bg-gray-50 flex-1 px-3 md:px-4">
-                            <div className="max-w-7xl mx-auto">{renderShop()}</div>
+                            <div className="max-w-7xl mx-auto">
+                                {soldNotice && (
+                                    <div role="status" className="mb-4 md:mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 flex items-start gap-3">
+                                        <i className="fas fa-circle-info mt-0.5"></i>
+                                        <p className="flex-1"><span className="font-bold">Sorry, that phone has just sold.</span> Here's everything still in stock, or call/WhatsApp 07912 150397 and we'll find you a similar one.</p>
+                                        <button type="button" onClick={() => setSoldNotice(false)} aria-label="Dismiss" className="text-amber-700 hover:text-amber-900"><i className="fas fa-xmark"></i></button>
+                                    </div>
+                                )}
+                                {renderShop()}
+                            </div>
                         </main>
                     )}
                     {view === 'checkout' && (

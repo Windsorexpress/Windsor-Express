@@ -15,6 +15,19 @@ SITE = "https://www.windsor-express.co.uk"
 STORE_CODE = "11126744882028006931"
 
 
+def shop_closed():
+    """Read the SHOP_CLOSED flag the feed builders use, so the checks below
+    expect the same local stock they generate (0 to collect while closed)."""
+    source = (ROOT / "scripts" / "product-data.mjs").read_text(encoding="utf-8")
+    match = re.search(r"export\s+const\s+SHOP_CLOSED\s*=\s*(true|false)\s*;", source)
+    if not match:
+        raise SystemExit("Generated-file validation failed: SHOP_CLOSED not found in scripts/product-data.mjs")
+    return match.group(1) == "true"
+
+
+SHOP_CLOSED = shop_closed()
+
+
 def fail(message):
     raise SystemExit(f"Generated-file validation failed: {message}")
 
@@ -94,13 +107,19 @@ for item_id, item in merchant.items():
     local_item = local[item_id]
     if child_text(local_item, GOOGLE + "store_code") != STORE_CODE:
         fail(f"local inventory store code changed for {item_id}")
-    if child_text(local_item, GOOGLE + "availability") != "in_stock":
-        fail(f"local availability for {item_id} is not in_stock")
+    expected_local = "out_of_stock" if SHOP_CLOSED else "in_stock"
+    if child_text(local_item, GOOGLE + "availability") != expected_local:
+        fail(f"local availability for {item_id} is not {expected_local}")
     try:
         quantity = int(child_text(local_item, GOOGLE + "quantity"))
     except ValueError:
         fail(f"local quantity for {item_id} is not an integer")
-    if quantity <= 0:
+    if SHOP_CLOSED:
+        if quantity != 0:
+            fail(f"local quantity for {item_id} must be 0 while the shop is closed")
+        if local_item.find(GOOGLE + "pickup_method") is not None:
+            fail(f"local inventory offers pickup for {item_id} while the shop is closed")
+    elif quantity <= 0:
         fail(f"local quantity for {item_id} must be positive")
     local_price = money(child_text(local_item, GOOGLE + "price"), "local price", item_id)
     if local_price != effective:
