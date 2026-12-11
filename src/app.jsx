@@ -1,6 +1,5 @@
 const { useState, useEffect, useRef } = React;
         // --- CONFIG ---
-        const OWNER_EMAIL = "tanish.ratala@gmail.com";
         const SHOP_PHONE  = "+447912150397";
         const INITIAL_PHONE_ID = new URLSearchParams(window.location.search).get('phone');
         // Shop temporarily closed (lease issue at Queen Annes Court, Nov 2026).
@@ -202,7 +201,6 @@ const { useState, useEffect, useRef } = React;
         };
         // --- HELPERS ---
         const addonTotal = (ids) => (ids || []).reduce((s, id) => { const a = ADDONS.find(x => x.id === id); return s + (a ? a.price : 0); }, 0);
-        const addonLabels = (ids) => (ids || []).map(id => { const a = ADDONS.find(x => x.id === id); if (a) return a.label; if (id === 'free_screen_protector') return 'FREE Screen Protector (exit offer)'; if (id === 'first_repair_discount_10') return '10% First-Repair Discount'; return id; });
         const gbp = (n) => `£${Number(n).toFixed(2)}`;
         const phonePricingFor = (phone) => {
             const regular = Number(phone?.price) || 0;
@@ -259,82 +257,10 @@ const { useState, useEffect, useRef } = React;
             return checkoutUrl;
         };
         // --- EMAIL ---
-        // Send as an ordinary URL-encoded form post: still a "simple" request,
-        // so the browser skips the CORS preflight FormSubmit's /ajax endpoint
-        // rejects. The earlier multipart FormData body reached FormSubmit with
-        // every field missing (blank owner emails from late Oct 2026).
-        // keepalive lets the request finish when the page moves straight on to
-        // Stripe Checkout.
-        const fsPost = async (payload) => {
-            try {
-                const body = new URLSearchParams();
-                Object.entries(payload).forEach(([k, v]) => body.append(k, v == null ? '' : String(v)));
-                const res = await fetch(`https://formsubmit.co/ajax/${OWNER_EMAIL}`, {
-                    method: "POST",
-                    headers: { 'Accept': 'application/json' },
-                    body,
-                    keepalive: true
-                });
-                if (!res.ok) return false;
-                const data = await res.json().catch(() => ({}));
-                // FormSubmit answers 200 with success "false" when it refuses a submission.
-                return String(data.success) !== 'false';
-            } catch { return false; }
-        };
-        const sendEmail = async (data) => {
-            try {
-                return await fsPost({
-                        _subject: `🚨 NEW ${data.serviceType.toUpperCase()} BOOKING: ${data.brand} ${data.model || ''}`,
-                        _autoresponse: `Hi ${data.name || 'there'},\n\nThank you for booking your repair with Windsor Express. We've received your request and a member of our team will be in touch shortly to confirm everything.\n\nYOUR BOOKING\n----------------------------------------\nDevice:   ${data.brand} ${data.model || ''}\nIssue:    ${data.issue}\nService:  ${data.serviceType === 'mail-in' ? 'Mail-in repair' : data.serviceType === 'mobile' ? 'Home visit (we come to you)' : 'Walk-in / in-store'}\n${data.serviceType === 'mobile' ? 'Visit:    ' + (data.time || 'To be confirmed') + '\nAddress:  ' + (data.address || '') + '\n' : ''}\nEstimate: ${data.total != null ? gbp(data.total) : (data.quotedPrice || 'To be confirmed')}\n${data.freeProtector ? 'Freebie:  FREE tempered glass screen protector (worth £10)\n' : ''}${data.discount > 0 ? 'Discount: 10% first-repair discount (-' + gbp(data.discount) + ')\n' : ''}Payment:  ${data.paymentMethod === 'online' ? 'Paid online' : (SHOP_CLOSED ? (data.serviceType === 'mail-in' ? 'Pay when fixed (we send a secure payment link before posting it back)' : 'Pay by card or cash when it is fixed') : 'Pay in store')}\n----------------------------------------\n\n${data.serviceType === 'mail-in' ? "As you chose mail-in, we'll email your prepaid postage instructions shortly so you can send your device to us safely." : data.serviceType === 'mobile' ? "We'll call or text you shortly to confirm the visit time and address. Most repairs are done at your door; if yours needs longer, we'll take it with us and bring it back fixed." : "Please drop in at your selected time and we'll take care of the rest."}\n\nIf you need anything in the meantime, just call us on 07912 150397 and we'll be happy to help.\n\nThank you for choosing us,\nThe Windsor Express Team\nPhone Repairs & Sales\nwindsor-express.co.uk`,
-                        email: data.email, name: data.name,
-                        "Service Type":       data.serviceType === 'mail-in' ? "📦 Mail-In" : data.serviceType === 'mobile' ? "🚗 HOME VISIT" : "🏬 Walk-in",
-                        "Device":             `${data.brand} ${data.model || ''}`,
-                        "Issue":              data.issue,
-                        "Quality":            data.quality || "N/A",
-                        "Price Quote":        data.quotedPrice || "Custom Quote Needed",
-                        "Add-ons":            (data.addons && data.addons.length) ? addonLabels(data.addons).join(', ') : "None",
-                        "Free Offer":         data.freeProtector ? "🎁 FREE screen protector (exit offer — fit at no charge)" : "None",
-                        "Discount":           data.discount > 0 ? `🏷️ 10% FIRST-REPAIR (-${gbp(data.discount)}) — verify first visit before charging` : "None",
-                        "Order Total":        data.total != null ? gbp(data.total) : (data.quotedPrice || "TBC"),
-                        "Payment":            data.paymentMethod === 'online' ? "💳 Paying online (Stripe)" : (SHOP_CLOSED ? (data.serviceType === 'mail-in' ? "🧾 Pay when fixed — send payment link" : "🧾 Pay on completion (card/cash)") : "🏬 Pay in store"),
-                        "Drop-off Time":      data.serviceType === 'mobile' ? "N/A" : (data.time || "N/A"),
-                        "Visit Time":         data.serviceType === 'mobile' ? (data.time || "TBC") : "N/A",
-                        "Address":            data.address || "N/A",
-                        "Customer":           `${data.name} | ${data.phone} | ${data.email}`
-                });
-            } catch { return false; }
-        };
-        const sendSellEmail = async (data) => {
-            try {
-                return await fsPost({
-                        _subject: `💰 ${data.intent === 'trade' ? 'TRADE-IN' : 'SELL'} INQUIRY: ${data.device}`,
-                        _autoresponse: `Hi ${data.name || 'there'},\n\nThank you for your enquiry to ${data.intent === 'trade' ? 'trade in' : 'sell'} your ${data.device} ${data.intent === 'trade' ? 'with' : 'to'} Windsor Express.\n\nWe've received your details and our team will call or email you within a few hours with our best ${data.intent === 'trade' ? 'trade-in offer — ready to put toward any phone we sell' : 'offer'}. There's no obligation — if you're happy with the price, we'll arrange the rest.\n\nIf you'd like to chat sooner, just call us on 07912 150397.\n\nThank you,\nThe Windsor Express Team\nPhone Repairs & Sales\nwindsor-express.co.uk`,
-                        email: data.email, name: data.name,
-                        "Device":    data.device,
-                        "Condition": data.condition,
-                        "Interest":  data.intent === 'trade' ? "🔁 Trade-in toward a phone purchase" : "💷 Cash sale",
-                        "Customer":  `${data.name} | ${data.phone} | ${data.email}`
-                });
-            } catch { return false; }
-        };
-        const sendOrderEmail = async (data) => {
-            try {
-                return await fsPost({
-                        _subject: `🛒 PHONE ORDER: ${data.product_name}${data.trade_in ? ' (+ TRADE-IN)' : ''}`,
-                        _autoresponse: `Hi ${data.name || 'there'},\n\nThank you for your order with Windsor Express. We've received it and it's now being prepared.\n\nYOUR ORDER\n----------------------------------------\nPhone:    ${data.product_name}\nAdd-ons:  ${(data.addons && data.addons.length) ? addonLabels(data.addons).join(', ') : 'None'}\n${data.trade_in ? 'Trade-in: ' + data.trade_in + ' (we\'ll confirm its value with you)\n' : ''}Delivery: ${data.fulfillment === 'postage' ? 'UK postage (' + gbp(data.postage_fee) + ')' : 'Collect in store'}\nTotal:    ${gbp(data.total_amount)}\nPayment:  ${data.payment_method === 'online' ? 'Paid online' : 'Pay on collection'}\n----------------------------------------\n\n${data.fulfillment === 'postage' ? "We'll get your phone packed and posted, and let you know once it's on its way." : "We'll have your phone ready for collection in store and let you know as soon as it's ready."}${data.trade_in ? "\n\nAbout your trade-in: we'll value your old phone and deduct that amount from what you pay (or refund it if you've already paid online). Just bring or post it with proof of your order." : ""}\n\nIf you have any questions, just call us on 07912 150397.\n\nThank you for your custom,\nThe Windsor Express Team\nPhone Repairs & Sales\nwindsor-express.co.uk`,
-                        email: data.email, name: data.name,
-                        "Phone":        data.product_name,
-                        "Phone Price":  gbp(data.product_price),
-                        "Add-ons":      (data.addons && data.addons.length) ? addonLabels(data.addons).join(', ') : "None",
-                        "Trade-In":     data.trade_in || "None",
-                        "Fulfilment":   data.fulfillment === 'postage' ? `📮 UK Postage (${gbp(data.postage_fee)})` : "🏬 Collect in store",
-                        "Order Total":  gbp(data.total_amount),
-                        "Payment":      data.payment_method === 'online' ? "💳 Paying online (Stripe)" : "🏬 Pay on collection",
-                        "Delivery Address": data.address || "N/A",
-                        "Customer":     `${data.name} | ${data.phone} | ${data.email}`
-                });
-            } catch { return false; }
-        };
+        // Owner (and, once the domain is verified, customer) emails are sent
+        // from the database: the notify_lead() trigger on bookings, orders and
+        // sell_inquiries calls the notify-lead edge function, which uses Resend.
+        // See supabase/ in this repo. Nothing to do in the browser.
         // ─── STATIC SUB-COMPONENTS ─────────────────────────────────────────────
         const TrustBar = () => (
             <div className="bg-brand-500 text-white py-2 md:py-2.5">
@@ -880,13 +806,11 @@ const { useState, useEffect, useRef } = React;
                     name: bookingData.name, phone: bookingData.phone, email: bookingData.email,
                     payment_method: bookingData.paymentMethod, payment_status: 'unpaid'
                 };
-                const [{ id, ok: saved }, emailed] = await Promise.all([
-                    saveRow('bookings', row),
-                    sendEmail({ ...bookingData, total, freeProtector: freeProtector && !isConsole, discount })
-                ]);
-                if (!saved && !emailed) {
-                    // Neither the database nor the owner email took it: don't
-                    // show "Booking Confirmed!" for a booking nobody received.
+                const { id, ok: saved } = await saveRow('bookings', row);
+                if (!saved) {
+                    // Not saved means no owner email either (it's sent from the
+                    // database): don't show "Booking Confirmed!" for a booking
+                    // nobody received.
                     setIsSubmitting(false);
                     alert("❌ We couldn't send your booking. Please try again, or call or WhatsApp 07912 150397.");
                     return;
@@ -935,16 +859,11 @@ const { useState, useEffect, useRef } = React;
             };
             const submitSell = async (e) => {
                 e.preventDefault(); setIsSell(true);
-                const [{ ok: saved }, emailed] = await Promise.all([
-                    saveRow('sell_inquiries', {
-                        device: sellData.intent === 'trade' ? `${sellData.device} [TRADE-IN]` : sellData.device,
-                        condition: sellData.condition,
-                        name: sellData.name, phone: sellData.phone, email: sellData.email
-                    }),
-                    sendSellEmail(sellData)
-                ]);
-                // Either copy reaching us is enough; the admin panel lists every saved enquiry.
-                const ok = saved || emailed;
+                const { ok } = await saveRow('sell_inquiries', {
+                    device: sellData.intent === 'trade' ? `${sellData.device} [TRADE-IN]` : sellData.device,
+                    condition: sellData.condition,
+                    name: sellData.name, phone: sellData.phone, email: sellData.email
+                });
                 setIsSell(false);
                 track('sell_quote_submit', { intent: sellData.intent });
                 track('generate_lead', { lead_type: sellData.intent === 'trade' ? 'trade_in' : 'sell' });
@@ -1005,11 +924,8 @@ const { useState, useEffect, useRef } = React;
                         name: purchaseData.name, phone: purchaseData.phone, email: purchaseData.email
                     });
                 }
-                const [{ id, ok: saved }, emailed] = await Promise.all([
-                    saveRow('orders', row),
-                    sendOrderEmail({ ...row, trade_in: tradeInfo })
-                ]);
-                if (!saved && !emailed) {
+                const { id, ok: saved } = await saveRow('orders', row);
+                if (!saved) {
                     setIsBuying(false);
                     alert("❌ We couldn't send your order. Please try again, or call or WhatsApp 07912 150397.");
                     return;
@@ -1888,7 +1804,7 @@ const { useState, useEffect, useRef } = React;
             // ── CONFIRMATION SCREEN (replaces alert popups) ──
             const renderConfirmation = () => {
                 const c = confirmation || { kind: 'payment', heading: 'All Done!' };
-                const next = c.next || ["We've emailed your confirmation", "We'll be in touch shortly", "Any questions? Call or WhatsApp us any time"];
+                const next = c.next || ["Payment received — your details are with us", "We'll be in touch shortly", "Any questions? Call or WhatsApp us any time"];
                 return (
                     <div className="max-w-xl mx-auto bg-white rounded-3xl shadow-2xl border border-gray-100 overflow-hidden fade-in">
                         <div className="bg-gradient-to-br from-brand-500 to-brand-600 p-8 text-center text-white">
