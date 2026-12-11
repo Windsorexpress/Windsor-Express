@@ -185,22 +185,51 @@ const { useState, useEffect, useRef } = React;
             { q: "Do you repair water-damaged phones?",
               a: SHOP_CLOSED ? "Yes. Book a visit online for a free diagnostic as soon as you can. We have a strong success rate with water damage, especially if you act quickly. Don't charge it first!" : "Yes — drop in or book online for a free diagnostic. We have a strong success rate with water damage, especially if you act quickly. Don't charge it first!" }
         ];
-        // --- AI DIAGNOSIS ---
-        // Runs in the "diagnose" Supabase edge function so the Gemini key never
-        // ships to the browser (the old key was in this file and Google blocked
-        // it as leaked). Returns { category, diagnosis_message } or null.
-        const DIAGNOSE_FN_URL = `${SUPABASE_URL}/functions/v1/diagnose`;
-        const diagnoseIssue = async (text) => {
-            try {
-                const res = await fetch(DIAGNOSE_FN_URL, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ text })
-                });
-                if (!res.ok) return null;
-                const data = await res.json();
-                return data && data.category ? data : null;
-            } catch { return null; }
+        // --- "NOT SURE?" ISSUE FINDER ---
+        // Picks a repair type from the customer's own words. Runs in the browser:
+        // no AI, no API key, nothing sent anywhere. Highest score wins; ties go
+        // to the more specific repair (earlier in the list).
+        const ISSUE_RULES = [
+            { issue: 'Back Glass', note: "Sounds like a back glass replacement.", tests: [
+                [/\b(back|rear)\s+(glass|cover|panel|housing)\b/, 2],
+                [/\b(back|rear)\b(?!\s*(camera|lens))[^.]{0,20}\b(crack|smash|shatter|broke|broken|chip)/, 2],
+                [/\b(crack|smash|shatter|broke|broken)\w*\b[^.]{0,20}\b(back|rear)\b(?!\s*(camera|lens))/, 2] ] },
+            { issue: 'Charging Port', note: "Sounds like a charging port repair — usually a quick fix.", tests: [
+                [/\b(charging|charge|charger)\s*port\b/, 2],
+                [/\b(won'?t|wont|doesn'?t|does not|not|isn'?t|stopped|no longer)\s+(be\s+)?charg/, 1],
+                [/\b(port|lightning|usb[- ]?c?|cable|plug|connector|socket)\b/, 1],
+                [/\bloose\b/, 1] ] },
+            { issue: 'Battery', note: "Sounds like the battery needs replacing.", tests: [
+                [/\bbattery\b/, 2],
+                [/\b(drain\w*|dies|dying|runs? out|doesn'?t last|won'?t last|swollen|bulg\w*|battery health|service battery)\b/, 1],
+                [/\bhold(s|ing)?\s+(a\s+|its\s+)?charge\b/, 2],
+                [/\b(turn\w*|shut\w*|switch\w*|cut\w*)\s+(itself\s+)?off\b/, 1],
+                [/\b\d{1,2}\s?%/, 1] ] },
+            { issue: 'Camera', note: "Sounds like a camera repair.", tests: [
+                [/\b(camera|lens)\b/, 2],
+                [/\b(blurry|blurred|fuzzy|out of focus|won'?t focus|can'?t focus)\b/, 1],
+                [/\b(photos?|pictures?|selfies?|video)\b/, 1] ] },
+            { issue: 'Speaker', note: "Sounds like a speaker or microphone repair.", tests: [
+                [/\b(speaker|mic|microphone|earpiece|loudspeaker)\b/, 2],
+                [/\b(can'?t|cannot|can not|couldn'?t|struggl\w*\s+to)\s+hear\b/, 1],
+                [/\b(sound|audio|volume|muffled|crackl\w*|quiet)\b/, 1] ] },
+            { issue: 'Screen', note: "Sounds like a screen replacement — pick your model to see the prices.", tests: [
+                [/\b(screen|display|lcd|oled)\b/, 2],
+                [/\b(crack|smash|shatter)\w*/, 1],
+                [/\b(touch|unresponsive|ghost\w*|flicker\w*|lines?|dead pixels?|black spots?|bleed\w*|green|pink)\b/, 1],
+                [/\bglass\b/, 1] ] }
+        ];
+        const WATER_RE = /\b(water|wet|liquid|rain|toilet|pool|sea|spill\w*|drink|coffee|tea)\b/;
+        const findIssue = (text) => {
+            const t = ` ${String(text || '').toLowerCase()} `;
+            if (WATER_RE.test(t)) return { issue: 'Other', note: SHOP_CLOSED ? "Water damage: don't charge it. Book a visit and we'll check it for free." : "Water damage: don't charge it. Bring it in and we'll check it for free." };
+            let best = null, bestScore = 0;
+            ISSUE_RULES.forEach(rule => {
+                const score = rule.tests.reduce((sum, [re, pts]) => sum + (re.test(t) ? pts : 0), 0);
+                if (score > bestScore) { best = rule; bestScore = score; }
+            });
+            if (best) return { issue: best.issue, note: best.note };
+            return { issue: 'Other', note: SHOP_CLOSED ? "We'll diagnose it for free when we come to you." : "Our technicians will diagnose this in-store for free!" };
         };
         // --- HELPERS ---
         const addonTotal = (ids) => (ids || []).reduce((s, id) => { const a = ADDONS.find(x => x.id === id); return s + (a ? a.price : 0); }, 0);
@@ -527,11 +556,10 @@ const { useState, useEffect, useRef } = React;
             const [isBuying, setIsBuying]           = useState(false);
             const openedInitialPhone = useRef(false);
             const [soldNotice, setSoldNotice]       = useState(false);
-            // AI
-            const [showAIPrompt, setShowAIPrompt]   = useState(false);
-            const [aiInput, setAiInput]             = useState('');
-            const [isAILoading, setIsAILoading]     = useState(false);
-            const [aiDiagnosisMsg, setAiMsg]        = useState('');
+            // "Not sure?" issue finder
+            const [showDescribe, setShowDescribe]   = useState(false);
+            const [describeText, setDescribeText]   = useState('');
+            const [issueHint, setIssueHint]         = useState('');
             // Vape
             // Confirmation screen (replaces browser alert popups)
             const [confirmation, setConfirmation] = useState(null);
@@ -686,7 +714,7 @@ const { useState, useEffect, useRef } = React;
                 return () => clearTimeout(t);
             }, []);
             const resetForms = () => {
-                setFunnelStep(1); setShowAIPrompt(false); setAiMsg(''); setConsoleSvc('');
+                setFunnelStep(1); setShowDescribe(false); setIssueHint(''); setConsoleSvc('');
                 try { setFirstTimer(!window.localStorage.getItem('we_booked')); } catch (e) { setFirstTimer(true); }
                 setBookingData({ serviceType: DEFAULT_SERVICE, brand: '', model: '', issue: '', quality: '', qualityKey: '', quotedPrice: '', time: '', phone: '', name: '', email: '', address: '', addons: [], paymentMethod: 'in_store' });
                 setSellData({ device: '', condition: '', name: '', phone: '', email: '', intent: 'cash' });
@@ -749,9 +777,9 @@ const { useState, useEffect, useRef } = React;
             // A brand is "priced" if the DB has at least one model listed for it
             const brandHasModels = (brand) => repairPrices[brand] && Object.keys(repairPrices[brand]).length > 0;
             const modelHasTiers  = (brand, model) => repairPrices[brand] && repairPrices[brand][model] && Object.keys(repairPrices[brand][model]).length > 0;
-            const handleIssue = (issue, aiMsg = '') => {
+            const handleIssue = (issue, hint = '') => {
                 setBookingData(p => ({ ...p, issue, model: '', quality: '', qualityKey: '', quotedPrice: '' }));
-                if (aiMsg) setAiMsg(aiMsg);
+                if (hint) setIssueHint(hint);
                 if ((issue === 'Screen' || ISSUE_KEY[issue]) && brandHasModels(bookingData.brand)) setFunnelStep(3);
                 else setFunnelStep(4);
             };
@@ -782,13 +810,11 @@ const { useState, useEffect, useRef } = React;
             const singlePriceFor = (brand, model, typeKey) => (extraPrices[brand] && extraPrices[brand][model] && extraPrices[brand][model][typeKey] != null) ? extraPrices[brand][model][typeKey] : null;
             const toggleRepairAddon = (id) => setBookingData(p => ({ ...p, addons: p.addons.includes(id) ? p.addons.filter(x => x !== id) : [...p.addons, id] }));
             const toggleBuyAddon    = (id) => setPurchaseData(p => ({ ...p, addons: p.addons.includes(id) ? p.addons.filter(x => x !== id) : [...p.addons, id] }));
-            const handleAIDiagnosis = async (e) => {
+            const handleDescribe = (e) => {
                 e.preventDefault();
-                setIsAILoading(true);
-                const result = await diagnoseIssue(aiInput);
-                setIsAILoading(false);
-                if (result) handleIssue(result.category, result.diagnosis_message);
-                else handleIssue('Other', SHOP_CLOSED ? "We'll diagnose it for free when we come to you." : "Our technicians will diagnose this in-store for free!");
+                const { issue, note } = findIssue(describeText);
+                track('issue_finder_used', { issue });
+                handleIssue(issue, note);
             };
             const repairBase = bookingData.quotedPrice ? parseFloat(bookingData.quotedPrice.replace('£', '')) : null;
             // 10% first-repair discount — redeemed when paying in store
@@ -1109,16 +1135,16 @@ const { useState, useEffect, useRef } = React;
                             </div>
                         )}
                         {/* STEP 2 — issue */}
-                        {funnelStep === 2 && !isConsole && !showAIPrompt && (
+                        {funnelStep === 2 && !isConsole && !showDescribe && (
                             <div className="fade-in">
                                 <button onClick={() => setFunnelStep(1)} className="flex items-center gap-1.5 text-sm text-gray-400 font-semibold mb-6 hover:text-brand-500 transition-colors">
                                     <i className="fas fa-arrow-left text-xs"></i> Back
                                 </button>
                                 <h4 className="font-display text-3xl font-black text-gray-900 text-center mb-7">What's the problem?</h4>
-                                {aiDiagnosisMsg && (
+                                {issueHint && (
                                     <div className="mb-5 p-4 bg-indigo-50 rounded-xl border border-indigo-100 text-indigo-700 text-sm font-medium flex gap-3 items-start">
-                                        <i className="fas fa-robot mt-0.5 flex-shrink-0"></i>
-                                        <span>{aiDiagnosisMsg}</span>
+                                        <i className="fas fa-circle-info mt-0.5 flex-shrink-0"></i>
+                                        <span>{issueHint}</span>
                                     </div>
                                 )}
                                 <div className="grid grid-cols-2 md:grid-cols-3 gap-3 mb-3">
@@ -1135,31 +1161,29 @@ const { useState, useEffect, useRef } = React;
                                         <div className="font-bold text-gray-800 text-sm md:text-base">Something Else</div>
                                     </div>
                                 </div>
-                                <div onClick={() => setShowAIPrompt(true)}
+                                <div onClick={() => setShowDescribe(true)}
                                     className="funnel-card border-indigo-200 bg-gradient-to-br from-indigo-50 to-violet-50 rounded-2xl p-5 text-center text-indigo-700 card-shine">
-                                    <i className="fas fa-robot text-2xl mb-1.5 block"></i>
-                                    <div className="font-bold text-sm md:text-base">Not sure? AI Diagnosis ✨</div>
-                                    <div className="text-xs text-indigo-400 font-medium mt-1">Describe it and we'll figure it out</div>
+                                    <i className="fas fa-magnifying-glass text-2xl mb-1.5 block"></i>
+                                    <div className="font-bold text-sm md:text-base">Not sure what's wrong?</div>
+                                    <div className="text-xs text-indigo-400 font-medium mt-1">Describe it and we'll find the right repair</div>
                                 </div>
                             </div>
                         )}
-                        {/* STEP 2 — AI prompt */}
-                        {funnelStep === 2 && !isConsole && showAIPrompt && (
+                        {/* STEP 2 — describe the problem */}
+                        {funnelStep === 2 && !isConsole && showDescribe && (
                             <div className="fade-in">
-                                <button onClick={() => setShowAIPrompt(false)} className="flex items-center gap-1.5 text-sm text-gray-400 font-semibold mb-6 hover:text-brand-500 transition-colors">
+                                <button onClick={() => setShowDescribe(false)} className="flex items-center gap-1.5 text-sm text-gray-400 font-semibold mb-6 hover:text-brand-500 transition-colors">
                                     <i className="fas fa-arrow-left text-xs"></i> Back
                                 </button>
                                 <h4 className="font-display text-3xl font-black text-gray-900 text-center mb-2">Describe the Issue</h4>
                                 <p className="text-gray-400 text-sm font-medium text-center mb-6">Be as specific as you like — the more detail the better</p>
-                                <form onSubmit={handleAIDiagnosis} className="space-y-4">
-                                    <textarea value={aiInput} onChange={e => setAiInput(e.target.value)}
+                                <form onSubmit={handleDescribe} className="space-y-4">
+                                    <textarea value={describeText} onChange={e => setDescribeText(e.target.value)}
                                         className="w-full p-4 border-2 border-indigo-100 focus:border-indigo-400 rounded-2xl outline-none min-h-[120px] resize-none font-medium text-gray-700 placeholder-gray-300 transition-colors"
                                         placeholder="e.g. Screen is flickering at the top and there's a faint green line..." required />
-                                    <button type="submit" disabled={isAILoading}
-                                        className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-4 rounded-xl shadow-lg transition-colors disabled:opacity-50 flex items-center justify-center gap-2">
-                                        {isAILoading
-                                            ? <><div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div> Analysing...</>
-                                            : <><i className="fas fa-wand-magic-sparkles"></i> Diagnose My Phone</>}
+                                    <button type="submit"
+                                        className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-4 rounded-xl shadow-lg transition-colors flex items-center justify-center gap-2">
+                                        <i className="fas fa-arrow-right"></i> Find My Repair
                                     </button>
                                 </form>
                             </div>
